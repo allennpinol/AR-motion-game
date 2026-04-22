@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AR Motion Quiz - Editor Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        body { background-color: #020617; color: white; font-family: system-ui, sans-serif; overflow: hidden; }
+        .mirror { transform: scaleX(-1); }
+        #webcam { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.6; }
+        /* pointer-events: none is crucial here so mouse clicks pass through the canvas to the buttons underneath */
+        #output-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10; pointer-events: none; }
+        .glass { background: rgba(15, 23, 42, 0.8); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.1); }
+        .glass-panel { background: rgba(30, 41, 59, 0.7); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.1); }
+        .rank-1 { background: linear-gradient(to bottom right, #fbbf24, #d97706); color: black; padding: 0.5rem 1rem; border-radius: 999px; font-weight: 900; }
+        .rank-2 { background: linear-gradient(to bottom right, #94a3b8, #475569); color: white; padding: 0.5rem 1rem; border-radius: 999px; font-weight: 900; }
+        .rank-3 { background: linear-gradient(to bottom right, #b45309, #78350f); color: white; padding: 0.5rem 1rem; border-radius: 999px; font-weight: 900; }
+        
+        /* Answer Boxes */
+        .answer-box { position: absolute; width: 40%; height: 25%; bottom: 5%; padding: 1.5rem; display: flex; flex-direction: column; justify-content: center; align-items: center; border-radius: 1.5rem; font-size: 2rem; font-weight: bold; text-align: center; transition: all 0.2s; cursor: pointer; pointer-events: auto; z-index: 20; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .answer-box:hover { transform: scale(1.02); filter: brightness(1.1); }
+        .answer-box:active { transform: scale(0.98); }
+        #box-A { left: 5%; background: rgba(59, 130, 246, 0.85); border: 4px solid #60a5fa; }
+        #box-B { right: 5%; background: rgba(239, 68, 68, 0.85); border: 4px solid #f87171; }
+        
+        .check-icon { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 80px; height: 80px; background: white; border-radius: 50%; align-items: center; justify-content: center; z-index: 30; font-size: 3rem; box-shadow: 0 0 20px rgba(255,255,255,0.5); }
+        .progress-bar { position: absolute; bottom: 0; left: 0; height: 10px; background: rgba(255,255,255,0.8); width: 0%; transition: width 0.1s; border-radius: 0 0 1.5rem 1.5rem; }
+
+        /* Custom Scrollbar for Editor */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.5); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    </style>
+</head>
+<body>
+
+    <!-- MAIN MENU (SETUP & EDITOR) -->
+    <div id="main-menu" class="absolute inset-0 z-50 flex items-center justify-center p-6 glass overflow-hidden">
+        <div class="bg-slate-900/90 rounded-3xl border border-slate-700 w-full max-w-5xl h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            
+            <!-- Header & Tabs -->
+            <div class="p-6 border-b border-slate-700 flex justify-between items-center bg-slate-800/50">
+                <h1 class="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-500">AR MOTION QUIZ</h1>
+                <div class="flex gap-2 bg-slate-900 p-1 rounded-xl">
+                    <button id="tab-play-btn" class="px-6 py-2 rounded-lg font-bold text-sm transition-all bg-blue-600 text-white shadow-md">🎮 Play Game</button>
+                    <button id="tab-editor-btn" class="px-6 py-2 rounded-lg font-bold text-sm text-slate-400 hover:text-white transition-all">📝 Question Editor</button>
+                </div>
+            </div>
+
+            <!-- VIEW: PLAY SETUP -->
+            <div id="view-play" class="p-8 flex-1 flex flex-col justify-center items-center overflow-y-auto">
+                <div class="w-full max-w-2xl">
+                    <div class="mb-8 text-center">
+                        <p id="ready-status" class="text-xl font-bold text-emerald-400 mb-2">0 Questions Loaded</p>
+                        <p class="text-slate-400 text-sm">Go to the Question Editor tab to add or import questions.</p>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-6 mb-8 text-left">
+                        <div class="bg-slate-800/50 p-4 rounded-2xl border border-slate-700">
+                            <label class="block text-sm font-bold text-slate-400 mb-2">SCORING</label>
+                            <div class="flex gap-4">
+                                <div class="flex-1">
+                                    <span class="text-xs text-slate-500">Correct (+)</span>
+                                    <input type="number" id="pts-plus" value="10" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-bold" />
+                                </div>
+                                <div class="flex-1">
+                                    <span class="text-xs text-slate-500">Wrong (-)</span>
+                                    <input type="number" id="pts-minus" value="5" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-bold" />
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="bg-slate-800/50 p-4 rounded-2xl border border-slate-700">
+                            <label class="block text-sm font-bold text-slate-400 mb-2">TIME LIMIT (MINUTES)</label>
+                            <input type="number" id="game-time" value="1" min="0.5" step="0.5" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-bold" placeholder="E.g., 1 for 1 minute" />
+                        </div>
+
+                        <div class="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 col-span-2">
+                            <div class="flex justify-between items-center mb-4">
+                                <label class="block text-sm font-bold text-slate-400">TEAMS</label>
+                                <select id="team-count" class="bg-slate-900 border border-slate-700 rounded-lg p-1 text-white font-bold px-4 cursor-pointer">
+                                    <option value="1">1 Team</option>
+                                    <option value="2" selected>2 Teams</option>
+                                    <option value="3">3 Teams</option>
+                                    <option value="4">4 Teams</option>
+                                </select>
+                            </div>
+                            <div id="team-names-container" class="grid grid-cols-2 gap-4">
+                                <!-- Populated by JS -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <button id="start-btn" disabled class="w-full py-4 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 font-black text-xl hover:from-blue-500 hover:to-cyan-500 transform transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-blue-500/30">
+                        INITIALIZING CAMERA...
+                    </button>
+                </div>
+            </div>
+
+            <!-- VIEW: QUESTION EDITOR -->
+            <div id="view-editor" class="hidden flex-1 flex flex-col overflow-hidden">
+                <!-- Toolbar -->
+                <div class="p-4 bg-slate-800/30 border-b border-slate-700 flex justify-between items-center">
+                    <div class="flex gap-4 items-center">
+                        <div class="relative">
+                            <input type="file" id="file-import" accept=".xlsx,.xls" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                            <button class="bg-slate-700 hover:bg-slate-600 px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 transition-colors">
+                                📥 Import Excel
+                            </button>
+                        </div>
+                        <button id="btn-export" class="bg-slate-700 hover:bg-slate-600 px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 transition-colors">
+                            📤 Export Excel
+                        </button>
+                    </div>
+                    <div class="flex gap-2">
+                        <button id="btn-delete-all" class="bg-red-600 hover:bg-red-500 px-4 py-2 rounded-lg text-sm font-bold transition-colors shadow-lg shadow-red-600/20">
+                            🗑️ Delete All
+                        </button>
+                        <button id="btn-new-q" class="bg-emerald-600 hover:bg-emerald-500 px-4 py-2 rounded-lg text-sm font-bold transition-colors shadow-lg shadow-emerald-600/20">
+                            + Add New Question
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Editor Split Pane -->
+                <div class="flex-1 flex overflow-hidden">
+                    <!-- Q List -->
+                    <div class="w-1/3 border-r border-slate-700 bg-slate-800/20 overflow-y-auto p-4" id="q-list-container">
+                        <!-- Populated by JS -->
+                    </div>
+
+                    <!-- Q Form -->
+                    <div class="w-2/3 p-6 overflow-y-auto" id="q-form-container" style="display: none;">
+                        <input type="hidden" id="edit-idx" value="-1">
+                        
+                        <div class="mb-4">
+                            <label class="block text-sm font-bold text-slate-400 mb-1">Question Text</label>
+                            <textarea id="edit-text" rows="2" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-white font-medium focus:border-blue-500 focus:outline-none" placeholder="Enter your question here..."></textarea>
+                        </div>
+
+                        <div class="mb-6 p-4 rounded-xl border border-slate-700 bg-slate-800/50">
+                            <label class="block text-sm font-bold text-slate-400 mb-2">Image Attachment (Optional)</label>
+                            <div class="flex gap-4 items-center">
+                                <input type="text" id="edit-img-url" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg p-2 text-white text-sm focus:border-blue-500 focus:outline-none" placeholder="Paste image URL (http...) or use button to upload -->" />
+                                <div class="relative">
+                                    <input type="file" id="edit-img-file" accept="image/*" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+                                    <button class="bg-slate-700 px-4 py-2 rounded-lg text-sm font-bold hover:bg-slate-600 transition-colors whitespace-nowrap">
+                                        Upload File
+                                    </button>
+                                </div>
+                            </div>
+                            <!-- Image Preview inside Editor -->
+                            <img id="edit-img-preview" src="" class="hidden mt-3 max-h-32 rounded-lg object-contain border border-slate-600" />
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-4 mb-6">
+                            <div>
+                                <label class="block text-sm font-bold text-slate-400 mb-1">Choice A</label>
+                                <input type="text" id="edit-a" class="w-full bg-slate-900 border border-blue-500/50 focus:border-blue-500 rounded-lg p-2 text-white" />
+                            </div>
+                            <div>
+                                <label class="block text-sm font-bold text-slate-400 mb-1">Choice B</label>
+                                <input type="text" id="edit-b" class="w-full bg-slate-900 border border-red-500/50 focus:border-red-500 rounded-lg p-2 text-white" />
+                            </div>
+                        </div>
+
+                        <div class="mb-8">
+                            <label class="block text-sm font-bold text-slate-400 mb-1">Correct Answer</label>
+                            <select id="edit-correct" class="w-full bg-slate-900 border border-emerald-500/50 rounded-lg p-3 text-white font-bold cursor-pointer focus:outline-none">
+                                <option value="0">A - Blue</option>
+                                <option value="1">B - Red</option>
+                            </select>
+                        </div>
+
+                        <div class="flex justify-end gap-3">
+                            <button id="btn-delete-q" class="px-6 py-2 rounded-lg font-bold text-red-400 hover:bg-red-500/10 transition-colors hidden">Delete</button>
+                            <button id="btn-save-q" class="px-8 py-2 rounded-lg font-bold bg-blue-600 hover:bg-blue-500 text-white transition-colors shadow-lg">Save Question</button>
+                        </div>
+                    </div>
+                    
+                    <div id="q-empty-state" class="w-2/3 p-6 flex flex-col items-center justify-center text-slate-500">
+                        <div class="text-6xl mb-4">📝</div>
+                        <p class="font-medium text-lg">Select a question or create a new one.</p>
+                    </div>
+
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- GAME SCREEN -->
+    <div id="game-screen" class="hidden absolute inset-0">
+        <video id="webcam" class="mirror" autoplay playsinline></video>
+        <canvas id="output-canvas" class="mirror"></canvas>
+
+        <!-- HUD -->
+        <div class="absolute top-0 left-0 w-full p-6 flex justify-between items-start z-20 pointer-events-none">
+            <!-- Left: Current Turn -->
+            <div id="hud-team" class="glass px-6 py-3 rounded-2xl border-l-4 border-blue-500 shadow-lg">
+                <p class="text-sm text-slate-400 font-bold uppercase">Current Turn</p>
+                <p id="active-team-name" class="text-2xl font-black text-white">TEAM 1</p>
+            </div>
+            
+            <!-- Center: Timer Display -->
+            <div id="hud-timer" class="glass px-8 py-3 rounded-2xl border-t-4 border-red-500 shadow-lg text-center mx-4">
+                <p class="text-sm text-slate-400 font-bold uppercase">Time Left</p>
+                <p id="time-display" class="text-3xl font-mono font-black text-white">01:00</p>
+            </div>
+
+            <!-- Right: Scoreboard & Controls -->
+            <div class="flex flex-col items-end gap-4 z-30 pointer-events-auto w-64">
+                <!-- Live Scoreboard -->
+                <div id="hud-scoreboard" class="glass w-full px-5 py-4 rounded-2xl border-r-4 border-emerald-500 shadow-lg text-right pointer-events-none">
+                    <p class="text-sm text-slate-400 font-bold uppercase mb-3">Live Scores</p>
+                    <div id="live-scores" class="flex flex-col gap-2">
+                        <!-- Populated dynamically via JS -->
+                    </div>
+                </div>
+
+                <!-- Controls (Pause / End) -->
+                <div class="flex flex-col gap-3 w-full">
+                    <button onclick="togglePause()" class="glass w-full px-6 py-3 rounded-xl border border-yellow-500/50 text-yellow-400 font-bold hover:bg-yellow-500/20 transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer"><span class="text-xl">⏸️</span> PAUSE</button>
+                    <button onclick="showModal('Are you sure you want to end the game early?', 'confirm', endGame)" class="glass w-full px-6 py-3 rounded-xl border border-red-500/50 text-red-400 font-bold hover:bg-red-500/20 transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer"><span class="text-xl">⏹️</span> END GAME</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Question -->
+        <div class="absolute top-[35%] left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-20 w-3/4 max-w-3xl pointer-events-none">
+            <div class="glass p-8 rounded-3xl text-center shadow-2xl border border-white/10 flex flex-col items-center">
+                <p id="q-counter" class="text-blue-400 font-bold mb-2 uppercase tracking-widest text-sm">Question 1</p>
+                <!-- NEW: Question Image display -->
+                <img id="q-image" src="" class="hidden max-h-48 rounded-xl object-contain mb-4 border border-slate-700 shadow-lg bg-slate-900/50" alt="Question Image" />
+                <h2 id="q-text" class="text-3xl md:text-4xl font-black leading-tight w-full">Loading...</h2>
+            </div>
+        </div>
+
+        <!-- Answers (Mouse clickable with onclick attributes) -->
+        <div id="box-A" class="answer-box" onclick="handleAnswer(0)">
+            <span class="absolute top-4 left-4 bg-white/20 px-3 py-1 rounded-lg text-sm font-black pointer-events-none">A</span>
+            <span id="text-A" class="drop-shadow-lg pointer-events-none">Choice A</span>
+            <div class="progress-bar pointer-events-none" id="prog-A"></div>
+            <div id="check-A" class="check-icon text-green-500 pointer-events-none">✓</div>
+        </div>
+        <div id="box-B" class="answer-box" onclick="handleAnswer(1)">
+            <span class="absolute top-4 right-4 bg-white/20 px-3 py-1 rounded-lg text-sm font-black pointer-events-none">B</span>
+            <span id="text-B" class="drop-shadow-lg pointer-events-none">Choice B</span>
+            <div class="progress-bar pointer-events-none" id="prog-B"></div>
+            <div id="check-B" class="check-icon text-green-500 pointer-events-none">✓</div>
+        </div>
+    </div>
+
+    <!-- PAUSE OVERLAY -->
+    <div id="pause-overlay" class="hidden absolute inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-md pointer-events-auto">
+        <div class="text-center">
+            <h2 class="text-6xl font-black text-white mb-8 tracking-widest">PAUSED</h2>
+            <div class="flex gap-4 justify-center">
+                <button onclick="togglePause()" class="px-8 py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-2xl shadow-lg transition-transform hover:scale-105 cursor-pointer">RESUME</button>
+                <button onclick="showModal('Are you sure you want to end the game?', 'confirm', endGame)" class="px-8 py-4 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-black text-2xl shadow-lg transition-transform hover:scale-105 cursor-pointer">END GAME</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- END SCREEN -->
+    <div id="end-screen" class="hidden absolute inset-0 z-50 flex items-center justify-center p-6 glass">
+        <div class="bg-slate-900/90 p-8 rounded-3xl border border-slate-700 w-full max-w-lg text-center shadow-2xl">
+            <h2 class="text-4xl font-black mb-6 text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-cyan-500">GAME OVER</h2>
+            <div id="leaderboard-list" class="flex flex-col gap-3 mb-8">
+                <!-- Injected via JS -->
+            </div>
+            <button onclick="location.reload()" class="w-full py-4 rounded-2xl bg-white text-slate-900 font-black text-xl hover:bg-slate-200 transform transition hover:scale-[1.02] active:scale-[0.98] shadow-lg cursor-pointer">
+                MAIN MENU
+            </button>
+        </div>
+    </div>
+
+    <!-- CUSTOM MODAL -->
+    <div id="custom-modal" class="hidden absolute inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm pointer-events-auto">
+        <div class="bg-slate-800 p-6 rounded-2xl border border-slate-600 max-w-sm w-full text-center shadow-2xl">
+            <p id="modal-msg" class="text-white text-lg font-bold mb-6"></p>
+            <div class="flex justify-center gap-4" id="modal-btns">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- GLOBAL STATE ---
+        let state = {
+            isPlaying: false, 
+            isPaused: false,
+            isCooldown: false, 
+            questions: [
+                // Sample Question to start
+                { text: "What is 2 + 2?", imageUrl: "", choices: ["4", "5"], correctIdx: 0 }
+            ], 
+            currentQIdx: 0,
+            shuffledIndices: [],
+            currentDisplayMapping: [0, 1],
+            totalAsked: 0,
+            pointsPlus: 10, 
+            pointsMinus: 5, 
+            activeTeamIdx: 0, 
+            teamCount: 2,
+            teamNames: [], 
+            teamScores: [], 
+            gameTimer: null,
+            timeLeft: 60,
+            hoverFrames: [0, 0], 
+            maxHoverFrames: 25,
+            cameraReady: false
+        };
+
+        // --- LOCAL STORAGE MANAGER ---
+        const savedQuestions = localStorage.getItem('arQuizQuestions');
+        if (savedQuestions) {
+            try {
+                const parsed = JSON.parse(savedQuestions);
+                if (parsed && parsed.length > 0) {
+                    state.questions = parsed;
+                }
+            } catch (e) {
+                console.error("Failed to load saved questions:", e);
+            }
+        }
+
+        function saveQuestionsToStorage() {
+            localStorage.setItem('arQuizQuestions', JSON.stringify(state.questions));
+        }
+
+        const videoElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('output-canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        let hands = null;
+
+        const regions = [
+            { id: 0, label: 'A', xMin: 0.05, xMax: 0.45, yMin: 0.70, yMax: 0.95 },
+            { id: 1, label: 'B', xMin: 0.55, xMax: 0.95, yMin: 0.70, yMax: 0.95 }
+        ];
+
+        // --- HELPER FUNCTION ---
+        function shuffleArray(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+        }
+
+        // --- CUSTOM MODAL UI ---
+        function showModal(msg, type = 'alert', onConfirm = null) {
+            const modal = document.getElementById('custom-modal');
+            const msgEl = document.getElementById('modal-msg');
+            const btnsEl = document.getElementById('modal-btns');
+            
+            msgEl.innerText = msg;
+            btnsEl.innerHTML = '';
+            
+            if (type === 'confirm') {
+                const noBtn = document.createElement('button');
+                noBtn.className = "px-4 py-2 bg-slate-600 hover:bg-slate-500 rounded-lg text-white font-bold transition-colors";
+                noBtn.innerText = "Cancel";
+                noBtn.onclick = () => modal.classList.add('hidden');
+                
+                const yesBtn = document.createElement('button');
+                yesBtn.className = "px-4 py-2 bg-red-600 hover:bg-red-500 rounded-lg text-white font-bold transition-colors";
+                yesBtn.innerText = "Yes";
+                yesBtn.onclick = () => {
+                    modal.classList.add('hidden');
+                    if(onConfirm) onConfirm();
+                };
+                
+                btnsEl.appendChild(noBtn);
+                btnsEl.appendChild(yesBtn);
+            } else {
+                const okBtn = document.createElement('button');
+                okBtn.className = "px-6 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-white font-bold transition-colors";
+                okBtn.innerText = "OK";
+                okBtn.onclick = () => modal.classList.add('hidden');
+                btnsEl.appendChild(okBtn);
+            }
+            
+            modal.classList.remove('hidden');
+        }
+
+        const tabPlayBtn = document.getElementById('tab-play-btn');
+        const tabEditorBtn = document.getElementById('tab-editor-btn');
+        const viewPlay = document.getElementById('view-play');
+        const viewEditor = document.getElementById('view-editor');
+
+        tabPlayBtn.addEventListener('click', () => {
+            viewPlay.classList.remove('hidden');
+            viewEditor.classList.add('hidden');
+            tabPlayBtn.className = "px-6 py-2 rounded-lg font-bold text-sm transition-all bg-blue-600 text-white shadow-md";
+            tabEditorBtn.className = "px-6 py-2 rounded-lg font-bold text-sm text-slate-400 hover:text-white transition-all";
+            updatePlayStatus();
+        });
+
+        tabEditorBtn.addEventListener('click', () => {
+            viewEditor.classList.remove('hidden');
+            viewPlay.classList.add('hidden');
+            tabEditorBtn.className = "px-6 py-2 rounded-lg font-bold text-sm transition-all bg-blue-600 text-white shadow-md";
+            tabPlayBtn.className = "px-6 py-2 rounded-lg font-bold text-sm text-slate-400 hover:text-white transition-all";
+            renderQuestionList();
+        });
+
+        // --- SETUP LOGIC (PLAY TAB) ---
+        document.getElementById('team-count').addEventListener('change', function(e) {
+            const count = parseInt(e.target.value);
+            state.teamCount = count;
+            const container = document.getElementById('team-names-container');
+            container.innerHTML = '';
+            for(let i=0; i<count; i++) {
+                container.innerHTML += `<input type="text" id="team-name-${i}" value="TEAM ${i+1}" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white font-bold" />`;
+            }
+        });
+        document.getElementById('team-count').dispatchEvent(new Event('change'));
+
+        function updatePlayStatus() {
+            document.getElementById('ready-status').innerText = `${state.questions.length} Question(s) Ready`;
+            const startBtn = document.getElementById('start-btn');
+            if (state.cameraReady && state.questions.length > 0) {
+                startBtn.disabled = false;
+                startBtn.innerText = 'START GAME';
+                startBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+            } else if (!state.cameraReady) {
+                startBtn.disabled = true;
+                startBtn.innerText = 'INITIALIZING CAMERA...';
+            } else {
+                startBtn.disabled = true;
+                startBtn.innerText = 'ADD QUESTIONS TO START';
+                startBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            }
+        }
+
+        // --- EDITOR LOGIC ---
+        function renderQuestionList() {
+            const container = document.getElementById('q-list-container');
+            container.innerHTML = state.questions.map((q, idx) => `
+                <div class="p-3 mb-2 rounded-lg border cursor-pointer hover:bg-slate-700/50 transition-colors ${document.getElementById('edit-idx').value == idx ? 'bg-slate-700 border-blue-500' : 'bg-slate-800 border-slate-700'}" onclick="loadQuestion(${idx})">
+                    <p class="font-bold text-sm truncate text-white">Q${idx + 1}: ${q.text || 'Untitled Question'}</p>
+                    <p class="text-xs text-slate-400 mt-1">Ans: Choice ${['A','B'][q.correctIdx]}</p>
+                </div>
+            `).join('');
+            updatePlayStatus();
+        }
+
+        function loadQuestion(idx) {
+            const q = state.questions[idx];
+            document.getElementById('edit-idx').value = idx;
+            document.getElementById('edit-text').value = q.text;
+            document.getElementById('edit-img-url').value = q.imageUrl || '';
+            
+            // Handle Image Preview
+            const preview = document.getElementById('edit-img-preview');
+            if(q.imageUrl) {
+                preview.src = q.imageUrl;
+                preview.classList.remove('hidden');
+            } else {
+                preview.classList.add('hidden');
+                preview.src = '';
+            }
+
+            document.getElementById('edit-a').value = q.choices[0];
+            document.getElementById('edit-b').value = q.choices[1];
+            document.getElementById('edit-correct').value = q.correctIdx;
+
+            document.getElementById('q-empty-state').style.display = 'none';
+            document.getElementById('q-form-container').style.display = 'block';
+            document.getElementById('btn-delete-q').classList.remove('hidden');
+            
+            renderQuestionList(); // Refresh active styling
+        }
+
+        document.getElementById('btn-new-q').addEventListener('click', () => {
+            const newIdx = state.questions.length;
+            state.questions.push({ text: "", imageUrl: "", choices: ["", ""], correctIdx: 0 });
+            saveQuestionsToStorage();
+            loadQuestion(newIdx);
+        });
+
+        document.getElementById('btn-save-q').addEventListener('click', () => {
+            const idx = parseInt(document.getElementById('edit-idx').value);
+            if(idx === -1) return;
+
+            const text = document.getElementById('edit-text').value.trim();
+            if(!text) { showModal("Question text is required."); return; }
+
+            state.questions[idx] = {
+                text: text,
+                imageUrl: document.getElementById('edit-img-url').value.trim(),
+                choices: [
+                    document.getElementById('edit-a').value,
+                    document.getElementById('edit-b').value
+                ],
+                correctIdx: parseInt(document.getElementById('edit-correct').value)
+            };
+            
+            saveQuestionsToStorage();
+            renderQuestionList();
+            showModal("Question saved successfully!");
+        });
+
+        document.getElementById('btn-delete-q').addEventListener('click', () => {
+            const idx = parseInt(document.getElementById('edit-idx').value);
+            showModal("Are you sure you want to delete this question?", "confirm", () => {
+                state.questions.splice(idx, 1);
+                saveQuestionsToStorage();
+                document.getElementById('q-empty-state').style.display = 'flex';
+                document.getElementById('q-form-container').style.display = 'none';
+                document.getElementById('edit-idx').value = -1;
+                renderQuestionList();
+            });
+        });
+
+        document.getElementById('btn-delete-all').addEventListener('click', () => {
+            if(state.questions.length === 0) {
+                showModal("No questions to delete.");
+                return;
+            }
+            showModal("Are you sure you want to delete ALL questions? This action cannot be undone.", "confirm", () => {
+                state.questions = [];
+                saveQuestionsToStorage();
+                document.getElementById('q-empty-state').style.display = 'flex';
+                document.getElementById('q-form-container').style.display = 'none';
+                document.getElementById('edit-idx').value = -1;
+                renderQuestionList();
+            });
+        });
+
+        // Image Preview updater
+        document.getElementById('edit-img-url').addEventListener('input', (e) => {
+            const preview = document.getElementById('edit-img-preview');
+            if(e.target.value) {
+                preview.src = e.target.value;
+                preview.classList.remove('hidden');
+            } else {
+                preview.classList.add('hidden');
+            }
+        });
+
+        // Local Image Upload Handler
+        document.getElementById('edit-img-file').addEventListener('change', e => {
+            const file = e.target.files[0];
+            if(file) {
+                const reader = new FileReader();
+                reader.onload = evt => {
+                    document.getElementById('edit-img-url').value = evt.target.result;
+                    document.getElementById('edit-img-preview').src = evt.target.result;
+                    document.getElementById('edit-img-preview').classList.remove('hidden');
+                }
+                reader.readAsDataURL(file);
+            }
+            e.target.value = ''; // Reset input
+        });
+
+        // --- IMPORT / EXPORT EXCEL ---
+        document.getElementById('file-import').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if(!file) return;
+            const reader = new FileReader();
+            reader.onload = (evt) => {
+                try {
+                    const wb = XLSX.read(evt.target.result, {type:'binary'});
+                    const ws = wb.Sheets[wb.SheetNames[0]];
+                    const data = XLSX.utils.sheet_to_json(ws);
+                    const imported = data.map(row => {
+                        let ansStr = String(row.Answer || row.answer || row.ANSWER || 'A').trim().toUpperCase();
+                        let correctIdx = ['A','B'].indexOf(ansStr);
+                        if (correctIdx === -1) correctIdx = 0;
+                        return {
+                            text: row.Question || row.question || row.QUESTION || 'No Question Text?',
+                            imageUrl: row.ImageURL || row.image || row.ImageUrl || row.IMAGE || '',
+                            choices: [
+                                row.A || row.a || '', row.B || row.b || ''
+                            ],
+                            correctIdx: correctIdx
+                        };
+                    });
+                    state.questions = imported;
+                    saveQuestionsToStorage();
+                    document.getElementById('q-empty-state').style.display = 'flex';
+                    document.getElementById('q-form-container').style.display = 'none';
+                    document.getElementById('edit-idx').value = -1;
+                    renderQuestionList();
+                    showModal(`Successfully imported ${imported.length} questions!`);
+                } catch(err) {
+                    showModal("Error reading Excel. Make sure it has columns: Question, ImageURL, A, B, Answer");
+                }
+            };
+            reader.readAsBinaryString(file);
+            e.target.value = ''; // clear input
+        });
+
+        document.getElementById('btn-export').addEventListener('click', () => {
+            if(state.questions.length === 0) {
+                showModal("No questions to export."); return;
+            }
+            const data = state.questions.map(q => {
+                // Prevent massive base64 strings from breaking excel
+                let safeImageUrl = q.imageUrl;
+                if(safeImageUrl && safeImageUrl.startsWith('data:image')) {
+                    safeImageUrl = '[Local Image - Cannot Export]';
+                }
+                return {
+                    Question: q.text,
+                    ImageURL: safeImageUrl,
+                    A: q.choices[0],
+                    B: q.choices[1],
+                    Answer: ['A','B'][q.correctIdx]
+                }
+            });
+            const ws = XLSX.utils.json_to_sheet(data);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Questions");
+            XLSX.writeFile(wb, "AR_Quiz_Questions.xlsx");
+        });
+
+        // --- START GAME LOGIC ---
+        document.getElementById('start-btn').addEventListener('click', () => {
+            state.pointsPlus = parseInt(document.getElementById('pts-plus').value) || 10;
+            state.pointsMinus = parseInt(document.getElementById('pts-minus').value) || 5;
+            state.teamNames = [];
+            state.teamScores = [];
+            for(let i=0; i<state.teamCount; i++) {
+                state.teamNames.push(document.getElementById(`team-name-${i}`).value || `TEAM ${i+1}`);
+                state.teamScores.push(0);
+            }
+            
+            // Set up and start the timer
+            let inputMinutes = parseFloat(document.getElementById('game-time').value) || 1;
+            state.timeLeft = Math.floor(inputMinutes * 60);
+            updateTimerHUD();
+            if(state.gameTimer) clearInterval(state.gameTimer);
+            state.gameTimer = setInterval(() => {
+                if(state.isPlaying && !state.isCooldown && !state.isPaused) {
+                    state.timeLeft--;
+                    updateTimerHUD();
+                    if(state.timeLeft <= 0) {
+                        endGame();
+                    }
+                }
+            }, 1000);
+            
+            document.getElementById('main-menu').classList.add('hidden');
+            document.getElementById('game-screen').classList.remove('hidden');
+            
+            state.isPlaying = true;
+            state.shuffledIndices = Array.from({length: state.questions.length}, (_, i) => i);
+            shuffleArray(state.shuffledIndices);
+            state.totalAsked = 0;
+            state.currentQIdx = -1;
+            state.activeTeamIdx = 0;
+            updateScoreHUD();
+            nextQuestion();
+        });
+
+        // --- MEDIAPIPE CAMERA & HANDS ---
+        async function initMediapipe() {
+            if (typeof Hands === 'undefined') {
+                console.error("Mediapipe Hands is not loaded.");
+                return;
+            }
+
+            hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+            hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+            hands.onResults(onResults);
+            
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: "user" } });
+                videoElement.srcObject = stream;
+                videoElement.play();
+                
+                const processVideo = async () => {
+                    if(state.isPlaying && !videoElement.paused) await hands.send({image: videoElement});
+                    requestAnimationFrame(processVideo);
+                };
+                
+                videoElement.onloadeddata = () => {
+                    state.cameraReady = true;
+                    updatePlayStatus();
+                    processVideo();
+                };
+            } catch (err) {
+                console.error("Camera access denied or unavailable", err);
+                state.cameraReady = true; // allow mouse fallback
+                updatePlayStatus();
+                showModal("Camera is required for Hand Tracking. (Mouse clicks will still work if you bypass this).");
+            }
+        }
+
+        function onResults(results) {
+            if(!state.isPlaying) return;
+            
+            canvasElement.width = videoElement.videoWidth;
+            canvasElement.height = videoElement.videoHeight;
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // The canvas is already mirrored via CSS (.mirror).
+            // Removed canvasCtx.scale(-1, 1) and canvasCtx.translate to fix double-mirroring.
+
+            let activeRegion = -1;
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0 && !state.isCooldown && !state.isPaused) {
+                for (const landmarks of results.multiHandLandmarks) {
+                    if (typeof drawConnectors !== 'undefined' && typeof drawLandmarks !== 'undefined') {
+                        drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 3});
+                        drawLandmarks(canvasCtx, landmarks, {color: '#FF0000', lineWidth: 2, radius: 3});
+                    }
+                    
+                    const indexTip = landmarks[8];
+                    const x = 1 - indexTip.x; 
+                    const y = indexTip.y;
+                    
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(indexTip.x * canvasElement.width, indexTip.y * canvasElement.height, 15, 0, 2 * Math.PI);
+                    canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+                    canvasCtx.fill();
+
+                    for (let i = 0; i < regions.length; i++) {
+                        const r = regions[i];
+                        if (x > r.xMin && x < r.xMax && y > r.yMin && y < r.yMax) {
+                            activeRegion = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            canvasCtx.restore();
+
+            if(!state.isCooldown && !state.isPaused) {
+                for(let i=0; i<2; i++) {
+                    if(i === activeRegion) {
+                        state.hoverFrames[i]++;
+                        if(state.hoverFrames[i] >= state.maxHoverFrames) {
+                            handleAnswer(i);
+                            state.hoverFrames[i] = 0;
+                        }
+                    } else {
+                        state.hoverFrames[i] = Math.max(0, state.hoverFrames[i] - 2);
+                    }
+                    const pct = Math.min(100, (state.hoverFrames[i] / state.maxHoverFrames) * 100);
+                    document.getElementById(`prog-${['A','B'][i]}`).style.width = `${pct}%`;
+                }
+            } else {
+                ['A','B'].forEach(l => document.getElementById(`prog-${l}`).style.width = '0%');
+            }
+        }
+
+        // --- GAME LOGIC ---
+        function updateTimerHUD() {
+            const minutes = Math.floor(state.timeLeft / 60);
+            const seconds = state.timeLeft % 60;
+            const display = document.getElementById('time-display');
+            
+            display.innerText = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+            
+            if (state.timeLeft <= 10) {
+                display.classList.add('text-red-500');
+                display.classList.remove('text-white');
+            } else {
+                display.classList.remove('text-red-500');
+                display.classList.add('text-white');
+            }
+        }
+
+        function togglePause() {
+            if (!state.isPlaying) return;
+            state.isPaused = !state.isPaused;
+            const overlay = document.getElementById('pause-overlay');
+            if (state.isPaused) {
+                overlay.classList.remove('hidden');
+            } else {
+                overlay.classList.add('hidden');
+            }
+        }
+
+        function updateScoreHUD() {
+            document.getElementById('active-team-name').innerText = state.teamNames[state.activeTeamIdx];
+            
+            const liveScoresContainer = document.getElementById('live-scores');
+            liveScoresContainer.innerHTML = state.teamNames.map((name, i) => `
+                <div class="flex justify-between items-center gap-4 ${i === state.activeTeamIdx ? 'text-blue-400 font-black' : 'text-slate-300 font-bold'}">
+                    <span class="truncate max-w-[120px] text-sm uppercase">${name}</span>
+                    <span class="text-xl font-mono">${state.teamScores[i]}</span>
+                </div>
+            `).join('');
+        }
+
+        function nextQuestion() {
+            state.currentQIdx++;
+            if(state.currentQIdx >= state.questions.length) {
+                // Endless loop: reshuffle and start from the beginning of the list
+                state.currentQIdx = 0;
+                shuffleArray(state.shuffledIndices);
+            }
+            
+            state.totalAsked++;
+            const qIndex = state.shuffledIndices[state.currentQIdx];
+            const q = state.questions[qIndex];
+            
+            document.getElementById('q-counter').innerText = `Question ${state.totalAsked}`;
+            document.getElementById('q-text').innerText = q.text;
+            
+            // Handle Image display in game
+            const qImg = document.getElementById('q-image');
+            if(q.imageUrl) {
+                qImg.src = q.imageUrl;
+                qImg.classList.remove('hidden');
+            } else {
+                qImg.src = '';
+                qImg.classList.add('hidden');
+            }
+            
+            // Randomize choices order for this turn
+            state.currentDisplayMapping = Math.random() > 0.5 ? [1, 0] : [0, 1];
+            
+            const labels = ['A', 'B'];
+            for(let i=0; i<2; i++) {
+                const originalChoiceIdx = state.currentDisplayMapping[i];
+                document.getElementById(`text-${labels[i]}`).innerText = q.choices[originalChoiceIdx];
+                document.getElementById(`prog-${labels[i]}`).style.width = '0%';
+                document.getElementById(`check-${labels[i]}`).style.display = 'none';
+            }
+            
+            state.isCooldown = false;
+            state.hoverFrames = [0,0];
+        }
+
+        function handleAnswer(selectedIdx) {
+            if (state.isCooldown || !state.isPlaying) return;
+            state.isCooldown = true;
+
+            const qIndex = state.shuffledIndices[state.currentQIdx];
+            const q = state.questions[qIndex];
+            
+            // Map the visual box click to the original answer index
+            const actualSelectedIdx = state.currentDisplayMapping[selectedIdx];
+            const isCorrect = (actualSelectedIdx === q.correctIdx);
+            
+            if (isCorrect) {
+                state.teamScores[state.activeTeamIdx] += state.pointsPlus;
+            } else {
+                state.teamScores[state.activeTeamIdx] -= state.pointsMinus;
+            }
+
+            // Figure out which physical box (A or B) actually contained the correct answer to show the checkmark
+            const visualCorrectIdx = state.currentDisplayMapping.indexOf(q.correctIdx);
+            const correctBox = ['A', 'B'][visualCorrectIdx];
+            
+            document.getElementById(`check-${correctBox}`).style.display = 'flex';
+            document.getElementById('q-text').innerHTML = isCorrect 
+                ? `<span class='text-green-400 font-black'>CORRECT! (+${state.pointsPlus})</span>` 
+                : `<span class='text-red-400 font-black'>WRONG! (-${state.pointsMinus})</span>`;
+            
+            // Hide image briefly while showing the answer result
+            document.getElementById('q-image').classList.add('hidden');
+            
+            setTimeout(() => { 
+                state.activeTeamIdx = (state.activeTeamIdx + 1) % state.teamCount; 
+                updateScoreHUD(); 
+                nextQuestion(); 
+            }, 1800);
+        }
+
+        function stopCamera() {
+            if (videoElement.srcObject) {
+                videoElement.srcObject.getTracks().forEach(t => t.stop());
+            }
+        }
+
+        function endGame() {
+            state.isPlaying = false; 
+            state.isPaused = false;
+            document.getElementById('pause-overlay').classList.add('hidden');
+            stopCamera(); 
+            if (state.gameTimer) clearInterval(state.gameTimer);
+            
+            document.getElementById('game-screen').classList.add('hidden');
+            document.getElementById('end-screen').classList.remove('hidden');
+
+            const list = document.getElementById('leaderboard-list');
+            const results = state.teamNames.map((name, i) => ({ name, score: state.teamScores[i] }));
+            results.sort((a, b) => b.score - a.score);
+            
+            list.innerHTML = results.map((r, i) => `
+                <div class="flex items-center gap-4 p-4 rounded-2xl bg-white/5 border border-white/5">
+                    <div class="rank-badge ${i===0?'rank-1':i===1?'rank-2':'rank-3'}">${i+1}</div>
+                    <div class="flex-1 font-black italic uppercase text-left">${r.name}</div>
+                    <div class="text-2xl font-mono font-black text-emerald-400">${r.score}</div>
+                </div>
+            `).join('');
+        }
+
+        // Initialize App
+        updatePlayStatus();
+        window.onload = initMediapipe;
+    </script>
+</body>
+</html>
